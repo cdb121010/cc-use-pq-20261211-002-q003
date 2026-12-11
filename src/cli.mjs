@@ -5,6 +5,7 @@ import { EvidenceStore } from './archive/store.mjs';
 import { actualOptions, selectors } from './evidence/query.mjs';
 import { loadCase } from './lab/case.mjs';
 import { execute, catalog } from './lab/run.mjs';
+import { executePaired, pairedCatalog, registeredPairs } from './lab/paired-run.mjs';
 import { sweep } from './lab/sweep.mjs';
 import { summarize } from './evidence/bundle.mjs';
 import { compareBundles } from './evidence/compare.mjs';
@@ -13,24 +14,26 @@ import { EvidenceError, insist } from './protocol.mjs';
 
 const usage = `标本成像台架物证
   node src/cli.mjs catalog
-  node src/cli.mjs run --store DIR --artifact NAME --case FILE [--timeout-ms N] [--metrics]
+  node src/cli.mjs paired-catalog
+  node src/cli.mjs run --store DIR --artifact NAME --case FILE [--helper NAME] [--timeout-ms N] [--metrics]
   node src/cli.mjs sweep --store DIR --artifact NAME --case FILE --radius N [--timeout-ms N]
   node src/cli.mjs verify --store DIR ID
-  node src/cli.mjs inspect --store DIR ID [--stage N | --function N | --region ZONE]
+  node src/cli.mjs inspect --store DIR ID [--stage N | --function N | --region ZONE] [--role main|helper]
   node src/cli.mjs compare --store DIR LEFT RIGHT
   node src/cli.mjs replay --store DIR ID [--timeout-ms N]
   node src/cli.mjs list --store DIR [--after ID] [--limit N]`;
 
 const commands = Object.freeze({
     catalog: { args: 0, options: [] },
-    run: { args: 0, options: ['store', 'artifact', 'case', 'timeout-ms', 'metrics'], required: ['store', 'artifact', 'case'] },
+    'paired-catalog': { args: 0, options: [] },
+    run: { args: 0, options: ['store', 'artifact', 'helper', 'case', 'timeout-ms', 'metrics'], required: ['store', 'artifact', 'case'] },
     sweep: {
         args: 0,
         options: ['store', 'artifact', 'case', 'radius', 'timeout-ms'],
         required: ['store', 'artifact', 'case', 'radius'],
     },
     verify: { args: 1, options: ['store'], required: ['store'] },
-    inspect: { args: 1, options: ['store', 'stage', 'function', 'region'], required: ['store'] },
+    inspect: { args: 1, options: ['store', 'stage', 'function', 'region', 'role'], required: ['store'] },
     compare: { args: 2, options: ['store'], required: ['store'] },
     replay: { args: 1, options: ['store', 'timeout-ms'], required: ['store'] },
     list: { args: 0, options: ['store', 'after', 'limit'], required: ['store'] },
@@ -64,6 +67,9 @@ function optionsFor(verb, rest) {
 
 async function handle(verb, values, args) {
     if (verb === 'catalog') return catalog();
+    if (verb === 'paired-catalog') {
+        return { artifacts: pairedCatalog(), registeredCombinations: registeredPairs() };
+    }
     const store = new EvidenceStore(values.store);
     if (verb === 'sweep') {
         const scenario = await loadCase(values.case);
@@ -71,9 +77,12 @@ async function handle(verb, values, args) {
     }
     if (verb === 'run') {
         const scenario = await loadCase(values.case);
-        const input = { artifact: values.artifact, scenario, ...actualOptions(values) };
         const start = performance.now();
-        const bundle = await execute(input);
+        const bundle = values.helper !== undefined
+            ? await executePaired({
+                main: values.artifact, helper: values.helper, scenario, ...actualOptions(values),
+            })
+            : await execute({ artifact: values.artifact, scenario, ...actualOptions(values) });
         const receipt = await store.put(bundle);
         const output = { reused: receipt.reused, ...summarize(bundle) };
         if (values.metrics) {

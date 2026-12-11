@@ -16,6 +16,52 @@ const matrix = {
     overflow: ['overfull', 'normal', 'incomplete'],
 };
 
+// 双构件矩阵：主构件、辅构件、工况、期望状态、期望辅构件终止、期望主构件终止。
+const pairedMatrix = {
+    pairedOk: ['paired-reference', 'helper-reference', 'normal', 'published', 'returned', 'returned'],
+    pairedLimit: ['paired-reference', 'helper-reference', 'bright', 'declined', 'returned', 'returned'],
+    pairedTrap: ['paired-reference', 'helper-trap', 'normal', 'trapped', 'trap', 'returned'],
+    pairedTamper: ['paired-reference', 'helper-mismatch', 'normal', 'incomplete', 'returned', 'returned'],
+    pairedEager: ['paired-eager', 'helper-trap', 'normal', 'incomplete', 'trap', 'returned'],
+};
+
+function observePaired(directory, choice) {
+    const [main, helper, input, expected, helperEnd, mainEnd] = pairedMatrix[choice];
+    const attempt = must('run', '--store', directory, '--artifact', main, '--helper', helper,
+        '--case', 'fixtures/' + input + '.json', '--metrics');
+    assert.equal(attempt.status, expected);
+    assert.ok(attempt.metrics.processPeakKiB < 128 * 1024, '双构件采集进程 RSS 超过 128 MiB');
+    assert.ok(attempt.metrics.persistedBytes < 64 * 1024, '双构件证物超出 64 KiB');
+    assert.equal(attempt.kind, 'paired');
+    assert.equal(attempt.helperTerminal.kind, helperEnd);
+    assert.equal(attempt.mainTerminal.kind, mainEnd);
+    assert.equal(attempt.artifacts.main.artifact, main);
+    assert.equal(attempt.artifacts.helper.artifact, helper);
+    // 角色化细查：函数编号 1 在主辅都存在，必须解析到各自构件。
+    const helperFn = must('inspect', '--store', directory, attempt.id, '--function', '1', '--role', 'helper');
+    const mainFn = must('inspect', '--store', directory, attempt.id, '--function', '1', '--role', 'main');
+    assert.notEqual(helperFn.function.name, mainFn.function.name);
+    const verified = must('verify', '--store', directory, attempt.id);
+    assert.equal(verified.verified, true);
+    const replayed = must('replay', '--store', directory, attempt.id);
+    assert.equal(replayed.exact, true);
+    const record = {
+        choice,
+        id: attempt.id,
+        status: attempt.status,
+        helper: attempt.helperTerminal.kind,
+        main: attempt.mainTerminal.kind ?? attempt.mainTerminal.value,
+        handoffConfirmed: attempt.handoff.confirmed,
+        helperFunc1: helperFn.function.name,
+        mainFunc1: mainFn.function.name,
+        peakKiB: attempt.metrics.processPeakKiB,
+        persistedBytes: attempt.metrics.persistedBytes,
+        issues: attempt.issues.map(({ code }) => code),
+    };
+    console.log('PAIRED ' + JSON.stringify(record));
+    return attempt;
+}
+
 function must(...command) {
     const { status, data, error } = cli(...command);
     assert.equal(status, 0, JSON.stringify(error));
@@ -78,6 +124,17 @@ try {
             reference: result.status, alternative: analog.status,
             threshold: result.boundaries.map(({ firstPublished }) => firstPublished),
             unprovenLimits: analog.uncertain }));
+    } else if (selection === 'paired') {
+        for (const choice of Object.keys(pairedMatrix)) observePaired(directory, choice);
+        // 未登记组合必须被拒绝，且不产生封存。
+        const refused = cli('run', '--store', directory, '--artifact', 'paired-eager',
+            '--helper', 'helper-mismatch', '--case', 'fixtures/normal.json');
+        assert.equal(refused.status, 1);
+        assert.equal(refused.error.error, 'unknown-combination');
+        const catalog = must('paired-catalog');
+        assert.ok(catalog.registeredCombinations.length >= 4);
+        console.log('PAIRED ' + JSON.stringify({ choice: 'registry',
+            registered: catalog.registeredCombinations.length, refused: refused.error.error }));
     } else if (selection !== undefined) {
         assert.ok(Object.hasOwn(matrix, selection), '未知验收工况');
         observe(directory, selection);
@@ -121,6 +178,14 @@ try {
         assert.equal(analog.status, 'failed-boundary-check');
         console.log('OBSERVED ' + JSON.stringify({ choice: 'boundary', reference: sweep.status,
             alternative: analog.status, threshold: [73], unprovenLimits: analog.uncertain }));
+        for (const choice of Object.keys(pairedMatrix)) observePaired(directory, choice);
+        const refused = cli('run', '--store', directory, '--artifact', 'paired-eager',
+            '--helper', 'helper-mismatch', '--case', 'fixtures/normal.json');
+        assert.equal(refused.status, 1);
+        assert.equal(refused.error.error, 'unknown-combination');
+        const pairedCatalogOut = must('paired-catalog');
+        console.log('PAIRED ' + JSON.stringify({ choice: 'registry',
+            registered: pairedCatalogOut.registeredCombinations.length, refused: refused.error.error }));
     }
     assert.ok(process.resourceUsage().maxRSS < 128 * 1024, '验收驱动 RSS 超过 128 MiB');
 } finally {

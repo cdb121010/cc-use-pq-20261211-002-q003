@@ -4,6 +4,7 @@ import { normalizeCase, experimentalInput } from '../lab/case.mjs';
 import { shape, insist, shaFormat, maxBinary, maxBundle } from '../protocol.mjs';
 import { canonical, base64Bytes, digest, same } from './canonical.mjs';
 import { interpret } from './interpret.mjs';
+import { verifyPairedBundle, summarizePaired } from './paired-bundle.mjs';
 
 function runtimeInfo(value) {
     shape(value, ['node', 'v8', 'architecture'], [], '执行环境', 'invalid-evidence');
@@ -42,6 +43,11 @@ export function buildBundle({ artifact, module, binary, input, runtime, capture 
 }
 
 export function verifyBundle(value) {
+    // 双构件证物（schema 2）委托给独立的封存校验，再归一化为同一返回形状。
+    if (value && value.schema === 2) {
+        const paired = verifyPairedBundle(value);
+        return { bundle: paired.bundle, module: paired.modules.main, modules: paired.modules };
+    }
     shape(value, ['id', 'schema', 'origin', 'runtime', 'input', 'inputFingerprint', 'capture', 'report'],
         [], '封存证物', 'invalid-evidence');
     insist(value.schema === 1 && shaFormat(value.id), 'invalid-evidence', '封存标识或版本无效。');
@@ -65,6 +71,7 @@ export function verifyBundle(value) {
 }
 
 export function summarize(bundle) {
+    if (bundle.schema === 2) return summarizePaired(bundle);
     const { id, runtime, origin, input, inputFingerprint, report } = bundle;
     return {
         id,
